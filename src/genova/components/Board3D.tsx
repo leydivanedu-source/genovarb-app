@@ -33,6 +33,10 @@ import {
   disposeThreeHierarchy,
 } from '../utils/webglSupport';
 import { BoardCanvasFallback3D } from './BoardCanvasFallback3D';
+import {
+  createPlayerCharacterInstance,
+  type CharacterInstance,
+} from '../utils/characterLoader';
 
 export interface Board3DZoomState {
   canZoomIn: boolean;
@@ -614,6 +618,8 @@ export const Board3D = forwardRef<Board3DHandle, Board3DProps>(({
   const pawnHeadMeshesRef = useRef<Map<number, THREE.Mesh>>(new Map());
   const pawnVisualStateCacheRef = useRef<Map<number, PawnVisualState>>(new Map());
   const pawnHaloMatsRef = useRef<Map<number, THREE.MeshBasicMaterial>>(new Map());
+  const pawnCharactersRef = useRef<Map<number, CharacterInstance>>(new Map());
+  const pawnCelebrateUntilRef = useRef<Map<number, number>>(new Map());
   const pawnPrevTileIdRef = useRef<Map<number, string>>(new Map());
   const tileMeshesRef = useRef<Map<string, THREE.Mesh>>(new Map());
   const tileTopMaterialsRef = useRef<Map<string, THREE.MeshStandardMaterial>>(new Map());
@@ -895,6 +901,9 @@ export const Board3D = forwardRef<Board3DHandle, Board3DProps>(({
     pawnHeadMeshesRef.current.clear();
     pawnVisualStateCacheRef.current.clear();
     pawnHaloMatsRef.current.clear();
+    pawnCharactersRef.current.forEach((char) => char.dispose());
+    pawnCharactersRef.current.clear();
+    pawnCelebrateUntilRef.current.clear();
     pawnPrevTileIdRef.current.clear();
     pawnMotionStateRef.current.clear();
     pawnSettleStateRef.current.clear();
@@ -1363,6 +1372,7 @@ export const Board3D = forwardRef<Board3DHandle, Board3DProps>(({
               duration: 210,
               intensity: 0.45,
             });
+            pawnCelebrateUntilRef.current.set(playerId, now + 1250);
           }
         }
       });
@@ -1425,6 +1435,38 @@ export const Board3D = forwardRef<Board3DHandle, Board3DProps>(({
 
         const isHopping = pawnMotionStateRef.current.has(player.id);
         const phase = elapsedTime + player.id * 1.3;
+        const character = pawnCharactersRef.current.get(player.id);
+
+        if (character) {
+          if (isHopping) {
+            const motion = pawnMotionStateRef.current.get(player.id);
+            if (motion && motion.isTileStep) {
+              const dx = motion.targetX - motion.startX;
+              const dz = motion.targetZ - motion.startZ;
+              if (Math.hypot(dx, dz) > 0.01) {
+                character.group.rotation.y = Math.atan2(dx, dz);
+              }
+            }
+            character.setAnimation('walk', 0.12);
+          } else {
+            const isSadState =
+              visualState === 'hospitalized' ||
+              visualState === 'health_critical' ||
+              visualState === 'sleepy' ||
+              visualState === 'hungry' ||
+              visualState === 'fatigued';
+            const celebrateUntil = pawnCelebrateUntilRef.current.get(player.id) || 0;
+
+            if (isSadState) {
+              character.setAnimation('sad', 0.25);
+            } else if (now < celebrateUntil) {
+              character.setAnimation('celebrate', 0.16);
+            } else {
+              character.setAnimation('idle', 0.25);
+            }
+          }
+          character.update(delta);
+        }
 
         if (isHopping) {
           // Durante o deslocamento entre casas, preserva a trajetória limpa do salto
@@ -2039,6 +2081,9 @@ export const Board3D = forwardRef<Board3DHandle, Board3DProps>(({
       dom.removeEventListener('gesturestart', onSafariGesture);
       dom.removeEventListener('gesturechange', onSafariGesture);
       dom.removeEventListener('gestureend', onSafariGesture);
+      pawnCharactersRef.current.forEach((char) => char.dispose());
+      pawnCharactersRef.current.clear();
+      pawnCelebrateUntilRef.current.clear();
       disposeThreeHierarchy(scene);
       if (container.contains(dom)) {
         container.removeChild(dom);
@@ -2216,6 +2261,26 @@ export const Board3D = forwardRef<Board3DHandle, Board3DProps>(({
         pawnHeadMeshesRef.current.set(player.id, topMesh);
         pawnVisualStateCacheRef.current.set(player.id, initVisualState);
         pawnHaloMatsRef.current.set(player.id, haloMat);
+
+        // Load and attach the 3D Cartoon Low Poly executive character (graceful fallback to procedural pawn)
+        const targetGroup = pawnGroup;
+        const targetPostureGroup = postureGroup;
+        const targetPlayerId = player.id;
+        createPlayerCharacterInstance(player.color.hex)
+          .then((charInstance) => {
+            if (pawnsRef.current.get(targetPlayerId) !== targetGroup) {
+              charInstance.dispose();
+              return;
+            }
+            const existing = pawnCharactersRef.current.get(targetPlayerId);
+            if (existing) existing.dispose();
+            targetGroup.add(charInstance.group);
+            targetPostureGroup.visible = false;
+            pawnCharactersRef.current.set(targetPlayerId, charInstance);
+          })
+          .catch(() => {
+            // Keep procedural pawn visible if GLB cannot be loaded
+          });
       }
 
       // Dim non-active players' base halo so the active player has unmistakable visual priority
@@ -2293,6 +2358,12 @@ export const Board3D = forwardRef<Board3DHandle, Board3DProps>(({
         pawnHeadMeshesRef.current.delete(id);
         pawnVisualStateCacheRef.current.delete(id);
         pawnHaloMatsRef.current.delete(id);
+        const removedChar = pawnCharactersRef.current.get(id);
+        if (removedChar) {
+          removedChar.dispose();
+          pawnCharactersRef.current.delete(id);
+        }
+        pawnCelebrateUntilRef.current.delete(id);
         pawnPrevTileIdRef.current.delete(id);
         pawnMotionStateRef.current.delete(id);
         pawnSettleStateRef.current.delete(id);
